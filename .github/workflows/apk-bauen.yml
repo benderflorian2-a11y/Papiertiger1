@@ -171,6 +171,17 @@ jobs:
           grep -n "minSdk" android/app/build.gradle.kts
           grep -n "INTERNET" android/app/src/main/AndroidManifest.xml
 
+      - name: Lint-Pruefung der Pakete abschalten (stuerzt in neueren Werkzeugen ab)
+        run: |
+          f=android/build.gradle.kts
+          [ -f "$f" ] || f=android/build.gradle
+          if [ "$f" = android/build.gradle.kts ]; then
+            printf '\nsubprojects {\n    tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }\n}\n' >> "$f"
+          else
+            printf '\nsubprojects {\n    tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }\n}\n' >> "$f"
+          fi
+          tail -5 "$f"
+
       - name: Festen Test-Schluessel verwenden
         run: |
           python3 - <<'PY'
