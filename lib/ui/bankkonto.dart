@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:fints/fints.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, rootBundle;
 
 import '../logic/bankenliste.dart';
 import '../logic/bankzugang.dart';
@@ -34,6 +34,9 @@ class _BankkontoScreenState extends State<BankkontoScreen> {
   final _pin = TextEditingController();
   bool _laeuft = false;
   String? _fehler;
+  String? _bericht;
+  String? _schritt;
+  BankProtokoll? _protokoll;
   String? _state;
 
   @override
@@ -87,19 +90,41 @@ class _BankkontoScreenState extends State<BankkontoScreen> {
     if (!mounted) return TanAnswer.cancelled;
     final text = c.plainMessage ?? 'Bitte gib den Zugriff frei.';
     if (c.isDecoupled) {
+      // Der Client fragt die Bank selbst, sobald du freigegeben hast: dann schließt sich das Fenster von allein.
+      final navigator = Navigator.of(context, rootNavigator: true);
+      var offen = true;
+      c.resolved?.then((_) {
+        if (offen && mounted) {
+          offen = false;
+          navigator.pop(true);
+        }
+      });
+      if (mounted) setState(() => _schritt = 'Warte auf deine Freigabe in der Banking-App …');
       final ok = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (d) => AlertDialog(
           title: const Text('In deiner Banking-App freigeben'),
-          content: Text('$text\n\nÖffne deine Banking-App (z. B. S-pushTAN) und gib den Abruf frei. '
-              'Es wird nur gelesen – keine Überweisung.'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(text),
+            const SizedBox(height: 12),
+            const Text('Öffne deine Banking-App (z. B. S-pushTAN) und gib den Abruf frei. Es wird nur gelesen – keine Überweisung.'),
+            if (c.resolved != null) ...[
+              const SizedBox(height: 16),
+              const LinearProgressIndicator(),
+              const SizedBox(height: 8),
+              const Text('Dieses Fenster schließt sich von selbst, sobald die Bank die Freigabe hat.',
+                  style: TextStyle(color: PT.grau, fontSize: 12)),
+            ],
+          ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Abbrechen')),
-            FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Ich habe freigegeben')),
+            if (c.manualConfirmation)
+              FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Ich habe freigegeben')),
           ],
         ),
       );
+      offen = false;
       return ok == true ? TanAnswer.approved : TanAnswer.cancelled;
     }
     final eingabe = TextEditingController();
@@ -144,12 +169,19 @@ class _BankkontoScreenState extends State<BankkontoScreen> {
     if (_benutzer.text.trim().isEmpty || _pin.text.isEmpty) {
       return setState(() => _fehler = 'Bitte Anmeldename und PIN deines Online-Bankings eingeben.');
     }
+    final protokoll = BankProtokoll(beiNeuem: (z) {
+      if (mounted && !z.startsWith('  ')) setState(() => _schritt = 'Gespräch mit der Bank: $z');
+    });
     setState(() {
       _laeuft = true;
       _fehler = null;
+      _bericht = null;
+      _schritt = 'Verbinde mit der Bank …';
+      _protokoll = protokoll;
     });
     try {
       final r = await bankAbrufen(
+        transport: protokoll,
         url: url,
         blz: blz,
         benutzer: _benutzer.text,
@@ -180,7 +212,12 @@ class _BankkontoScreenState extends State<BankkontoScreen> {
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const KontoauszugScreen()));
     } catch (e) {
-      if (mounted) setState(() => _fehler = bankFehlerText(e));
+      if (mounted) {
+        setState(() {
+          _fehler = bankFehlerText(e);
+          _bericht = bankBericht(e, _protokoll);
+        });
+      }
     } finally {
       if (mounted) setState(() => _laeuft = false);
     }
@@ -291,9 +328,29 @@ class _BankkontoScreenState extends State<BankkontoScreen> {
             enableSuggestions: false,
             decoration: const InputDecoration(labelText: 'Online-Banking-PIN (wird nicht gespeichert)'),
           ),
+          if (_laeuft && _schritt != null) ...[
+            const SizedBox(height: 10),
+            Text(_schritt!, style: const TextStyle(color: PT.grau)),
+          ],
           if (_fehler != null) ...[
             const SizedBox(height: 10),
             Text(_fehler!, style: const TextStyle(color: PT.rot, fontWeight: FontWeight.w600)),
+            if (_bericht != null)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Technischer Bericht', style: TextStyle(fontSize: 14)),
+                children: [
+                  SelectableText(_bericht!, style: const TextStyle(fontSize: 12)),
+                  TextButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: _bericht!));
+                      zeigeHinweis(context, 'Bericht kopiert. Er enthält keine PIN.');
+                    },
+                    icon: const Icon(Icons.copy, size: 18),
+                    label: const Text('Bericht kopieren'),
+                  ),
+                ],
+              ),
           ],
           const SizedBox(height: 16),
           FilledButton.icon(

@@ -3,6 +3,9 @@
 /// Zahlungen gibst du immer selbst in deiner Banking-App frei.
 library;
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:fints/fints.dart';
 
 /// Registrierungsnummer der Deutschen Kreditwirtschaft (kostenlos, fints.org).
@@ -177,14 +180,94 @@ Future<BankAbruf> bankAbrufen({
   );
 }
 
+/// Rückmeldungen der Bank (HIRMG/HIRMS) aus einer Antwort: „Code Text“, nie Konto- oder Umsatzdaten.
+List<String> bankRueckmeldungen(Uint8List antwort) {
+  try {
+    final roh = utf8.decode(antwort, allowMalformed: true).replaceAll(RegExp(r'\s'), '');
+    final text = latin1.decode(base64.decode(roh + '=' * ((4 - roh.length % 4) % 4)));
+    final out = <String>[];
+    for (final seg in text.split("'")) {
+      if (!seg.startsWith('HIRMG') && !seg.startsWith('HIRMS')) continue;
+      final teile = seg.split('+').skip(1);
+      for (final t in teile) {
+        final i = t.indexOf(':');
+        if (i <= 0) continue;
+        final code = t.substring(0, i);
+        final j = t.indexOf(':', i + 1);
+        final rest = j < 0 ? '' : t.substring(j + 1);
+        out.add('${seg.startsWith('HIRMG') ? 'Allgemein' : 'Auftrag'} $code${rest.isEmpty ? '' : ': ${rest.replaceAll('?', '')}'}');
+      }
+    }
+    return out;
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Schneidet den Austausch mit der Bank mit – nur die Rückmeldecodes und -texte der Bank, nie PIN, TAN oder Daten.
+/// So lässt sich bei einem Fehler genau sagen, an welcher Stelle es hakt.
+class BankProtokoll implements FinTsTransport {
+  BankProtokoll({this.beiNeuem});
+
+  final void Function(String zeile)? beiNeuem;
+  final zeilen = <String>[];
+  final HttpTransport _inner = HttpTransport();
+  var _nr = 0;
+
+  void _add(String z) {
+    zeilen.add(z);
+    beiNeuem?.call(z);
+  }
+
+  @override
+  Future<Uint8List> post(Uri url, Uint8List body, {required String contentType, Future<void>? abortTrigger}) async {
+    _nr++;
+    _add('Nachricht $_nr an ${url.host}');
+    try {
+      final r = await _inner.post(url, body, contentType: contentType, abortTrigger: abortTrigger);
+      for (final z in bankRueckmeldungen(r)) {
+        _add('  $z');
+      }
+      return r;
+    } catch (e) {
+      _add('  Fehler beim Senden: ${e is FinTsTransportException ? '${e.message}${e.statusCode == null ? '' : ' (HTTP ${e.statusCode})'}' : _typName(e)}');
+      rethrow;
+    }
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// Technischer Bericht zum Weitergeben: Ausnahme und die Rückmeldungen der Bank. Enthält keine PIN.
+String _typName(Object e) => e is FinTsException ? e.toString().split(':').first : '${e.runtimeType}';
+
+String bankBericht(Object e, BankProtokoll? p) {
+  final z = StringBuffer('Papiertiger Bankverbindung – Bericht\n');
+  z.writeln('Fehler: ${_typName(e)}');
+  if (e is FinTsBankException) z.writeln('Codes: ${e.feedback.map((f) => f.code).join(', ')}');
+  if (p != null && p.zeilen.isNotEmpty) {
+    z.writeln('Ablauf:');
+    for (final l in p.zeilen) {
+      z.writeln(l);
+    }
+  }
+  return z.toString();
+}
+
 /// Verständliche Fehlermeldung.
 String bankFehlerText(Object e) => switch (e) {
-      FinTsPinException() => 'Die PIN wurde nicht angenommen. Bitte prüfe sie (Achtung: nach mehreren Fehlversuchen sperrt die Bank).',
+      FinTsPinException(:final message) =>
+        'Die Bank lehnt die Anmeldung ab: Anmeldename oder PIN stimmt nicht, oder der Zugang ist gesperrt. '
+            'Prüfe beides (nach mehreren Fehlversuchen sperrt die Bank).\n\nMeldung der Bank: $message',
       FinTsLoginRefusedException(:final message) => 'Die Bank hat die Anmeldung abgelehnt: $message',
       FinTsTanCancelledException() => 'Abgebrochen – es wurde nichts abgerufen.',
-      FinTsDecoupledTimeoutException() => 'Die Freigabe in der Banking-App kam nicht rechtzeitig. Bitte noch einmal versuchen.',
+      FinTsDecoupledTimeoutException() =>
+        'Die Freigabe in der Banking-App kam nicht rechtzeitig. Bitte noch einmal versuchen und gleich in der App freigeben.',
       FinTsTanException(:final message) => 'Die TAN wurde nicht angenommen: $message',
-      FinTsTransportException() => 'Die Bank ist nicht erreichbar. Bist du online, und stimmt die FinTS-Adresse?',
+      FinTsTransportException(:final message, :final statusCode) =>
+        'Die Verbindung zur Bank ist fehlgeschlagen${statusCode == null ? '' : ' (HTTP $statusCode)'}: $message '
+            'Bist du online?',
       FinTsBankException(:final message) => 'Die Bank meldet: $message',
       FinTsException(:final message) => message,
       ArgumentError(:final message) => 'Eingabe prüfen: $message',
