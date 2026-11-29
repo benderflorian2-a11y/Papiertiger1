@@ -35,12 +35,15 @@ jobs:
             final HttpTransport inner = HttpTransport();
             @override
             Future<Uint8List> post(Uri url, Uint8List body, {required String contentType, Future<void>? abortTrigger}) async {
-              print('>> Anfrage ${body.length} Bytes');
+              print('>> Anfrage ${body.length} Bytes, Kopf: ' + latin1.decode(body.sublist(0, body.length < 40 ? body.length : 40)).replaceAll(RegExp(r'[^A-Z0-9:+=]'), '?'));
               try {
                 final r = await inner.post(url, body, contentType: contentType, abortTrigger: abortTrigger);
+                final roh = utf8.decode(r, allowMalformed: true).replaceAll(RegExp(r'\s'), '');
                 String text;
-                try { text = utf8.decode(base64.decode(utf8.decode(r).trim()), allowMalformed: true); } catch (_) { text = utf8.decode(r, allowMalformed: true); }
-                print('<< Antwort: ${text.replaceAll("'", "'\n   ")}');
+                try { text = latin1.decode(base64.decode(roh + '=' * ((4 - roh.length % 4) % 4))); } catch (_) { text = roh; }
+                final wichtig = text.split("'").where((x) => x.startsWith('HIRMG') || x.startsWith('HIRMS') || x.startsWith('HITANS') || x.startsWith('HNHBK') || x.startsWith('HIUPA') || x.startsWith('HISYN'));
+                print('<< Antwort (${text.length} Zeichen):');
+                for (final x in wichtig) { print('   ' + (x.length > 400 ? x.substring(0, 400) + ' …' : x)); }
                 return r;
               } catch (e) {
                 print('<< Transportfehler: $e');
@@ -75,4 +78,4 @@ jobs:
           }
           DART
           dart pub get 2>&1 | tail -2
-          dart run bin/probe.dart "${{ inputs.url }}" "${{ inputs.blz }}" "$pid" 2>&1 | head -120
+          dart run bin/probe.dart "${{ inputs.url }}" "${{ inputs.blz }}" "$pid" 2>&1 | head -200
