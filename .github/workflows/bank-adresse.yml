@@ -1,40 +1,78 @@
 name: Bank-Adresse suchen
 
-# Hilfsablauf: prüft, ob die FinTS-Adresse einer Bank erreichbar ist, und lädt den Quelltext des fints-Pakets.
+# Hilfsablauf: testet die FinTS-Verbindung einer Bank mit einem erfundenen Benutzer (keine echten Zugangsdaten)
+# und schreibt auf, wie die Bank antwortet.
 on:
   workflow_dispatch:
     inputs:
       url:
         description: FinTS-Adresse
         default: 'https://banking-wl3.s-fints-pt-wl.de/fints30'
-
-permissions:
-  contents: write
+      blz:
+        description: Bankleitzahl
+        default: '46050001'
 
 jobs:
-  suchen:
+  testen:
     runs-on: ubuntu-latest
     steps:
-      - name: Erreichbarkeit
-        run: |
-          u="${{ inputs.url }}"
-          echo "== GET"; curl -sS -m 20 -i "$u" | head -20 || true
-          echo "== POST leer"; curl -sS -m 20 -i -X POST -H 'Content-Type: text/plain' --data 'x' "$u" | head -20 || true
-          h=$(echo "$u" | sed -E 's#https://([^/]+)/.*#\1#')
-          echo "== TLS $h"; echo | openssl s_client -connect "$h:443" -servername "$h" 2>/dev/null | grep -E 'subject=|issuer=|Protocol|Cipher|Verify' | head
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: fints-Quelle holen
+      - name: Verbindung mit erfundenem Benutzer
         run: |
-          flutter create --platforms android tmp_paket && cd tmp_paket
-          flutter pub add fints
-          grep -A2 "fints" pubspec.lock | head -8
-          cd ~/.pub-cache/hosted/pub.dev && tar czf $GITHUB_WORKSPACE/fints-quelle.tar.gz $(ls -d fints-*)
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: bankdiagnose-${{ github.run_number }}
-          name: Bankdiagnose ${{ github.run_number }}
-          prerelease: true
-          make_latest: false
-          files: fints-quelle.tar.gz
+          pid=$(grep -oE "fintsProduktId = '[A-Za-z0-9]+'" lib/logic/bankzugang.dart | grep -oE "'[A-Za-z0-9]+'" | tr -d "'")
+          mkdir -p /tmp/probe/bin && cd /tmp/probe
+          printf 'name: probe\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  fints: ^0.4.0\n  http: any\n' > pubspec.yaml
+          cat > bin/probe.dart <<'DART'
+          import 'dart:convert';
+          import 'dart:io';
+          import 'dart:typed_data';
+          import 'package:fints/fints.dart';
+
+          class Logger implements FinTsTransport {
+            final HttpTransport inner = HttpTransport();
+            @override
+            Future<Uint8List> post(Uri url, Uint8List body, {required String contentType, Future<void>? abortTrigger}) async {
+              print('>> Anfrage ${body.length} Bytes');
+              try {
+                final r = await inner.post(url, body, contentType: contentType, abortTrigger: abortTrigger);
+                String text;
+                try { text = utf8.decode(base64.decode(utf8.decode(r).trim()), allowMalformed: true); } catch (_) { text = utf8.decode(r, allowMalformed: true); }
+                print('<< Antwort: ${text.replaceAll("'", "'\n   ")}');
+                return r;
+              } catch (e) {
+                print('<< Transportfehler: $e');
+                rethrow;
+              }
+            }
+            @override
+            void close() => inner.close();
+          }
+
+          Future<void> main(List<String> a) async {
+            final client = FinTs3Client(
+              config: FinTsConfig(url: Uri.parse(a[0]), bankCode: a[1], userId: 'PTtest0001x', productId: a[2], productVersion: '1'),
+              pin: '12345',
+              options: FinTsClientOptions(
+                transport: Logger(),
+                tanMethodSelector: (m) async { print('TAN-Verfahren: ${m.map((x) => x.name).join(" | ")}'); return m.first; },
+                tanCallback: (c) async { print('TAN-Frage: ${c.plainMessage}'); return TanAnswer.cancelled; },
+                onBankMessage: (m) => print('Bankmitteilung: ${m.subject} ${m.text}'),
+                onWarning: (w) => print('Warnung: ${w.code} ${w.text}'),
+              ),
+            );
+            try {
+              final k = await client.getAccounts();
+              print('KONTEN: ${k.length}');
+            } catch (e) {
+              print('AUSNAHME ${e.runtimeType}: $e');
+              if (e is FinTsBankException) print('Rückmeldungen: ${e.feedback}');
+            } finally {
+              await client.close();
+            }
+          }
+          DART
+          dart pub get 2>&1 | tail -2
+          dart run bin/probe.dart "${{ inputs.url }}" "${{ inputs.blz }}" "$pid" 2>&1 | head -120
