@@ -1,8 +1,12 @@
 name: Bank-Adresse suchen
 
-# Hilfsablauf: exportiert die Bankenliste (Bankleitzahl, Name, FinTS-Adresse) als JSON-Datei.
+# Hilfsablauf: prüft, ob die FinTS-Adresse einer Bank erreichbar ist, und lädt den Quelltext des fints-Pakets.
 on:
   workflow_dispatch:
+    inputs:
+      url:
+        description: FinTS-Adresse
+        default: 'https://banking-wl3.s-fints-pt-wl.de/fints30'
 
 permissions:
   contents: write
@@ -11,21 +15,26 @@ jobs:
   suchen:
     runs-on: ubuntu-latest
     steps:
-      - name: Bankenliste exportieren
+      - name: Erreichbarkeit
         run: |
-          pip install fints-url 2>&1 | tail -1
-          python3 - <<'PY'
-          import fints_url, json
-          info = fints_url.__bank_info__
-          print("Eintraege:", len(info))
-          k = next(iter(info)); print("Beispiel:", k, info[k])
-          print("Siegen:", info.get("46050001"))
-          json.dump(info, open("bank_roh.json", "w"), ensure_ascii=False, default=str)
-          PY
+          u="${{ inputs.url }}"
+          echo "== GET"; curl -sS -m 20 -i "$u" | head -20 || true
+          echo "== POST leer"; curl -sS -m 20 -i -X POST -H 'Content-Type: text/plain' --data 'x' "$u" | head -20 || true
+          h=$(echo "$u" | sed -E 's#https://([^/]+)/.*#\1#')
+          echo "== TLS $h"; echo | openssl s_client -connect "$h:443" -servername "$h" 2>/dev/null | grep -E 'subject=|issuer=|Protocol|Cipher|Verify' | head
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: fints-Quelle holen
+        run: |
+          flutter create --platforms android tmp_paket && cd tmp_paket
+          flutter pub add fints
+          grep -A2 "fints" pubspec.lock | head -8
+          cd ~/.pub-cache/hosted/pub.dev && tar czf $GITHUB_WORKSPACE/fints-quelle.tar.gz $(ls -d fints-*)
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: bankdaten-${{ github.run_number }}
-          name: Bankdaten ${{ github.run_number }}
+          tag_name: bankdiagnose-${{ github.run_number }}
+          name: Bankdiagnose ${{ github.run_number }}
           prerelease: true
           make_latest: false
-          files: bank_roh.json
+          files: fints-quelle.tar.gz
