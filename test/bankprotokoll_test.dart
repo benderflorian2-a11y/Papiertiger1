@@ -29,4 +29,11 @@ void main() {
   test('Fehlermeldung nennt Anmeldename und PIN', () {
     expect(bankFehlerText(ArgumentError('x')), contains('Eingabe prüfen'));
   });
+
+  test('Nur echte Netzprobleme werden wiederholt', () {
+    expect(nurNetzProblem("Failed host lookup: 'banking-wl3.s-fints-pt-wl.de': No address associated with hostname"), isTrue);
+    expect(nurNetzProblem('Network is unreachable'), isTrue);
+    expect(nurNetzProblem('Connection reset by peer'), isFalse); // Nachricht könnte schon angekommen sein
+    expect(nurNetzProblem('Antwort 500'), isFalse);
+  });
 }

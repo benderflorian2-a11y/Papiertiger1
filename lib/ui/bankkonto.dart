@@ -108,7 +108,7 @@ class _BankkontoScreenState extends State<BankkontoScreen> {
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(text),
             const SizedBox(height: 12),
-            const Text('Öffne deine Banking-App (z. B. S-pushTAN) und gib den Abruf frei. Es wird nur gelesen – keine Überweisung.'),
+            const Text('Öffne deine Banking-App (z. B. S-pushTAN) und gib den Abruf frei. Es wird nur gelesen – keine Überweisung.\n\nWechsle danach wieder zu Papiertiger zurück.'),
             if (c.resolved != null) ...[
               const SizedBox(height: 16),
               const LinearProgressIndicator(),

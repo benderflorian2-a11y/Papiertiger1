@@ -204,6 +204,18 @@ List<String> bankRueckmeldungen(Uint8List antwort) {
   }
 }
 
+/// Hat die Nachricht die Bank gar nicht erreicht (kein Internet, Namensauflösung gescheitert)? Dann ist ein
+/// erneuter Versuch gefahrlos. Das passiert z. B., wenn du in die Banking-App wechselst und Android der
+/// Papiertiger-App im Hintergrund das Netz sperrt.
+bool nurNetzProblem(String meldung) {
+  final m = meldung.toLowerCase();
+  return m.contains('failed host lookup') ||
+      m.contains('no address associated') ||
+      m.contains('network is unreachable') ||
+      m.contains('no route to host') ||
+      m.contains('nodename nor servname');
+}
+
 /// Schneidet den Austausch mit der Bank mit – nur die Rückmeldecodes und -texte der Bank, nie PIN, TAN oder Daten.
 /// So lässt sich bei einem Fehler genau sagen, an welcher Stelle es hakt.
 class BankProtokoll implements FinTsTransport {
@@ -223,12 +235,23 @@ class BankProtokoll implements FinTsTransport {
   Future<Uint8List> post(Uri url, Uint8List body, {required String contentType, Future<void>? abortTrigger}) async {
     _nr++;
     _add('Nachricht $_nr an ${url.host}');
+    var abgebrochen = false;
+    abortTrigger?.then((_) => abgebrochen = true);
     try {
-      final r = await _inner.post(url, body, contentType: contentType, abortTrigger: abortTrigger);
-      for (final z in bankRueckmeldungen(r)) {
-        _add('  $z');
+      // Bei fehlendem Netz bis zu drei Minuten alle drei Sekunden neu versuchen (z. B. beim App-Wechsel).
+      for (var versuch = 1;; versuch++) {
+        try {
+          final r = await _inner.post(url, body, contentType: contentType, abortTrigger: abortTrigger);
+          for (final z in bankRueckmeldungen(r)) {
+            _add('  $z');
+          }
+          return r;
+        } on FinTsTransportException catch (e) {
+          if (e.statusCode != null || !nurNetzProblem(e.message) || versuch >= 60 || abgebrochen) rethrow;
+          if (versuch == 1 || versuch % 10 == 0) _add('  Kein Netz, neuer Versuch ($versuch) …');
+          await Future<void>.delayed(const Duration(seconds: 3));
+        }
       }
-      return r;
     } catch (e) {
       _add('  Fehler beim Senden: ${e is FinTsTransportException ? '${e.message}${e.statusCode == null ? '' : ' (HTTP ${e.statusCode})'}' : _typName(e)}');
       rethrow;
